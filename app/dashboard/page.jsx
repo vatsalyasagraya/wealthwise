@@ -1,14 +1,13 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { supabase } from '@/lib/supabase'
 import { useUser } from '@/lib/useUser'
+import { useInvestments, useGoals } from '@/lib/data'
+import { colorFor } from '@/lib/constants'
+import { formatINR, formatINRCompact, sumBy, totalsByType } from '@/lib/format'
 import { useRouter } from 'next/navigation'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts'
 import Skeleton, { SkeletonCard } from '@/components/Skeleton'
 import { PlusIcon, TargetIcon, ScaleIcon, TrendingUpIcon, ChevronRightIcon } from '@/components/Icons'
-
-const TYPE_COLORS = { Stocks: '#6366f1', 'Mutual Funds': '#a855f7', ETF: '#22c55e', Gold: '#eab308' }
 
 const getDisplayName = (email) => {
   if (!email) return 'there'
@@ -28,31 +27,12 @@ const formatDate = () =>
 
 export default function DashboardPage() {
   const { user, loading: authLoading } = useUser()
-  const [investments, setInvestments] = useState([])
-  const [goals, setGoals] = useState([])
-  const [loading, setLoading] = useState(true)
+  const { investments, loading, error } = useInvestments(user?.id)
+  const { goals } = useGoals(user?.id, { limit: 3 })
   const router = useRouter()
 
-  useEffect(() => {
-    if (user) { fetchInvestments(); fetchGoals() }
-  }, [user])
-
-  const fetchInvestments = async () => {
-    setLoading(true)
-    const { data } = await supabase.from('investments').select('*').eq('user_id', user.id)
-    setInvestments(data || [])
-    setLoading(false)
-  }
-
-  const fetchGoals = async () => {
-    const { data } = await supabase.from('goals').select('*').eq('user_id', user.id)
-      .order('created_at', { ascending: false }).limit(3)
-    setGoals(data || [])
-  }
-
-  const netWorth = investments.reduce((s, i) => s + i.amount, 0)
-  const byType = investments.reduce((a, i) => ({ ...a, [i.type]: (a[i.type] || 0) + i.amount }), {})
-  const portfolio = Object.entries(byType).map(([name, value]) => ({ name, value }))
+  const netWorth = sumBy(investments, 'amount')
+  const portfolio = Object.entries(totalsByType(investments)).map(([name, value]) => ({ name, value }))
 
   if (authLoading) return (
     <div className="max-w-5xl mx-auto px-6 py-8 space-y-6">
@@ -101,8 +81,9 @@ export default function DashboardPage() {
         <p className="text-sm font-medium text-slate-400 dark:text-slate-500">Total Net Worth</p>
         {loading
           ? <Skeleton className="h-10 w-48 mt-2" />
-          : <h2 className="text-3xl font-bold text-slate-900 dark:text-white mt-1 tracking-tight">{'\u20B9'}{netWorth.toLocaleString('en-IN')}</h2>
+          : <h2 className="text-3xl font-bold text-slate-900 dark:text-white mt-1 tracking-tight">{formatINR(netWorth)}</h2>
         }
+        {error && <p className="text-xs text-red-500 mt-2">Couldn't load investments: {error}</p>}
         <p className="text-xs text-slate-400 dark:text-slate-500 mt-2">{investments.length} investments tracked</p>
       </div>
 
@@ -134,17 +115,17 @@ export default function DashboardPage() {
               {portfolio.map((item) => (
                 <div key={item.name}
                   className="transition-all"
-                  style={{ width: `${(item.value / netWorth) * 100}%`, backgroundColor: TYPE_COLORS[item.name] || '#94a3b8' }} />
+                  style={{ width: `${(item.value / netWorth) * 100}%`, backgroundColor: colorFor(item.name) }} />
               ))}
             </div>
             <ResponsiveContainer width="100%" height={200}>
               <BarChart data={portfolio} margin={{ top: 0, right: 0, left: 0, bottom: 0 }}>
                 <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#64748b' }} axisLine={false} tickLine={false} />
                 <YAxis tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false}
-                  tickFormatter={(v) => `\u20B9${(v / 1000).toFixed(0)}k`} />
-                <Tooltip formatter={(v) => [`\u20B9${v.toLocaleString('en-IN')}`, 'Value']} cursor={{ fill: 'rgba(148, 163, 184, 0.1)' }} contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155', color: '#f8fafc' }} />
+                  tickFormatter={formatINRCompact} width={56} />
+                <Tooltip formatter={(v) => [formatINR(v), 'Value']} cursor={{ fill: 'rgba(148, 163, 184, 0.1)' }} contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155', color: '#f8fafc' }} />
                 <Bar dataKey="value" radius={[6, 6, 0, 0]}>
-                  {portfolio.map((e) => <Cell key={e.name} fill={TYPE_COLORS[e.name] || '#94a3b8'} />)}
+                  {portfolio.map((e) => <Cell key={e.name} fill={colorFor(e.name)} />)}
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
@@ -152,10 +133,10 @@ export default function DashboardPage() {
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 mt-4">
               {portfolio.map((item) => (
                 <div key={item.name} className="flex items-start gap-2.5 rounded-lg px-3 py-2.5 bg-slate-50 dark:bg-slate-800/50">
-                  <div className="w-2 h-2 rounded-full mt-1.5 flex-shrink-0" style={{ backgroundColor: TYPE_COLORS[item.name] || '#94a3b8' }} />
+                  <div className="w-2 h-2 rounded-full mt-1.5 flex-shrink-0" style={{ backgroundColor: colorFor(item.name) }} />
                   <div className="min-w-0">
                     <p className="text-xs text-slate-500 dark:text-slate-400">{item.name}</p>
-                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-200">{'\u20B9'}{item.value.toLocaleString('en-IN')}</p>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-200">{formatINR(item.value)}</p>
                     <p className="text-xs text-slate-400 dark:text-slate-500">{((item.value / netWorth) * 100).toFixed(1)}%</p>
                   </div>
                 </div>
@@ -190,7 +171,7 @@ export default function DashboardPage() {
                   <div className="flex justify-between items-center mb-1.5">
                     <span className="text-sm font-medium text-slate-700 dark:text-slate-200">{goal.name}</span>
                     <span className="text-xs text-slate-400 dark:text-slate-500">
-                      {'\u20B9'}{goal.saved_amount.toLocaleString('en-IN')} / {'\u20B9'}{goal.target_amount.toLocaleString('en-IN')}
+                      {formatINR(goal.saved_amount)} / {formatINR(goal.target_amount)}
                     </span>
                   </div>
                   <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2">

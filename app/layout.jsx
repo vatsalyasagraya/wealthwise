@@ -2,6 +2,8 @@ import './globals.css'
 import { Inter } from 'next/font/google'
 import NavbarWrapper from '@/components/NavbarWrapper'
 import { ThemeProvider } from '@/components/ThemeProvider'
+import { ToastProvider } from '@/components/Toast'
+import { ConfirmProvider } from '@/components/ConfirmDialog'
 
 const inter = Inter({
   subsets: ['latin'],
@@ -41,10 +43,14 @@ export default function RootLayout({ children }) {
       </head>
       <body className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
         <ThemeProvider>
-          <NavbarWrapper />
-          <main className="lg:ml-[240px]">
-            {children}
-          </main>
+          <ToastProvider>
+            <ConfirmProvider>
+              <NavbarWrapper />
+              <main className="lg:ml-[240px]">
+                {children}
+              </main>
+            </ConfirmProvider>
+          </ToastProvider>
         </ThemeProvider>
       </body>
     </html>

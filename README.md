@@ -12,55 +12,28 @@ WealthWise bridges that gap.
 
 ---
 
-## What It Does
+## What It Does Today
 
-WealthWise is a unified platform combining:
-- **Portfolio Tracker** : Track stocks, mutual funds, ETFs, and gold in one place
-- **Savings Goals** : Save toward trips, gadgets, emergency funds with visual progress
-- **Smart Rebalancer** : Get suggestions to maintain your ideal asset allocation
-- **Net Worth Dashboard** : See your complete financial picture at a glance
-
----
-
-## App Structure
-
-```
-WealthWise
-│
-├── 🔐 Auth (Login / Signup)
-│
-├── 🏠 Dashboard
-│   ├── Net worth summary
-│   ├── Portfolio snapshot
-│   └── Active savings goals
-│
-├── 📊 Portfolio Tracker
-│   ├── Add investments (stocks, MF, ETF, gold)
-│   ├── Asset allocation pie chart
-│   ├── Performance over time
-│   └── Risk level indicator
-│
-├── 🎯 Savings Goals
-│   ├── Create goals (e.g. "Trip to Goa - ₹20,000")
-│   ├── Visual progress tracking
-│   └── Smart nudges
-│
-├── ⚖️ Rebalancer
-│   └── Buy/sell suggestions to hit target allocation
-│
-└── 👤 Profile / Settings
-```
+- **Dashboard**: net worth, a portfolio breakdown by asset type, and your latest savings goals.
+- **Portfolio Tracker**: add stocks, mutual funds, ETFs and gold, edit values inline, and see your allocation.
+- **Savings Goals**: goals with a category, target and deadline; add or withdraw money and track progress.
+- **Smart Rebalancer**: set and save a target allocation, and get buy/sell suggestions. Two modes:
+  - *Buy & sell*: suggestions with a drift tolerance, so small differences are left alone.
+  - *New money only*: never sells; it directs fresh money to underweight assets.
+- **Accounts**: email and password sign-in, Google sign-in and password reset. Private pages are protected on the server.
+- **Light and dark themes**, confirm-before-delete, and success/error notifications.
 
 ---
 
-## 🛠️ Tech Stack
+## Tech Stack
 
 | Layer | Tool |
 |---|---|
-| Frontend | React + Vite |
-| Backend / DB | Supabase |
-| Styling | Tailwind CSS |
+| Framework | Next.js 15 (App Router) + React 19 |
+| Backend / DB / Auth | Supabase (`@supabase/ssr` for cookie sessions) |
+| Styling | Tailwind CSS 4 |
 | Charts | Recharts |
+| Tests / Lint | Vitest, ESLint (`next/core-web-vitals`) |
 | Hosting | Vercel |
 
 ---
@@ -68,50 +41,40 @@ WealthWise
 ## Getting Started
 
 ### Prerequisites
-- Node.js (v18+)
-- Git
-- A Supabase account
+- Node.js 18+ (CI uses 22)
+- A Supabase project
 
-### Installation
+### 1. Install
 
 ```bash
-# Clone the repo
-git clone https://github.com/your-username/wealthwise.git
+git clone https://github.com/vatsalyasagraya/wealthwise.git
 cd wealthwise
-
-# Install dependencies
 npm install
-
-# Set up environment variables
-cp .env.example .env
-# Add your Supabase URL and anon key to .env
-
-# Start the dev server
-npm run dev
+cp .env.example .env.local   # then fill in your Supabase URL and anon key
 ```
 
-### Environment Variables
+### 2. Set up the database
 
-Create a `.env` file in the root:
+Run `supabase/migrations/0001_init.sql` in the Supabase SQL editor, or use `supabase db push`. It creates these tables:
+- `investments`
+- `goals`
+- `user_settings`
 
-```env
-VITE_SUPABASE_URL=your_supabase_project_url
-VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
+It also turns on **Row Level Security**, so each user can read and change only their own rows. The script is safe to run on a project that already has the tables.
+
+### 3. Configure auth (Supabase dashboard → Authentication)
+
+- **URL Configuration**: add `http://localhost:3000/auth/callback` and your production `https://<your-domain>/auth/callback` to *Redirect URLs*.
+- **Providers → Google** (optional): enable it and paste your Google OAuth client ID and secret.
+
+### 4. Run
+
+```bash
+npm run dev     # http://localhost:3000
+npm test        # unit tests (lib/)
+npm run lint
+npm run build
 ```
-
----
-
-## Roadmap
-
-- [x] Project setup (React + Vite + Supabase)
-- [x] Authentication (Login / Signup)
-- [ ] Dashboard : Net worth + summary cards
-- [ ] Portfolio Tracker : Add & view investments
-- [ ] Savings Goals : Create & track goals
-- [ ] Charts & Visuals
-- [ ] Smart Rebalancer
-- [ ] Mobile responsive design
-- [ ] Deploy to Vercel
 
 ---
 
@@ -119,24 +82,42 @@ VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
 
 ```
 wealthwise/
-├── public/
-├── src/
-│   ├── components/       # Reusable UI components
-│   ├── pages/            # Page-level components
-│   ├── supabaseClient.js # Supabase initialization
-│   ├── App.jsx
-│   └── main.jsx
-├── .env
-├── index.html
-└── package.json
+├── app/
+│   ├── auth/callback/route.js  # exchanges email / OAuth codes for a session
+│   ├── dashboard/  portfolio/  goals/  rebalancer/
+│   ├── login/  reset-password/
+│   └── layout.jsx              # theme, toast and confirm providers + sidebar
+├── components/                 # Sidebar, Toast, ConfirmDialog, Skeleton, Icons…
+├── lib/
+│   ├── supabase.js             # browser Supabase client
+│   ├── data.js                 # useInvestments / useGoals / useUserSettings hooks
+│   ├── constants.js            # asset types, colours, defaults
+│   ├── format.js               # ₹ formatting (₹1,23,456 · ₹3.4L · ₹1.2Cr)
+│   ├── rebalance.js            # rebalancing maths (unit-tested)
+│   └── useUser.js
+├── middleware.js               # server-side route protection
+└── supabase/migrations/        # database schema + RLS
 ```
 
 ---
 
-## Contributing
+## Roadmap
 
-This is a learning project. PRs and feedback welcome!
+- [x] Auth: email and password, Google, password reset, server-side route protection
+- [x] Dashboard, Portfolio, Goals, Rebalancer
+- [x] Database schema with Row Level Security in the repo
+- [x] Saved rebalancer targets, drift tolerance, "new money only" mode
+- [x] Tests and CI
+- [ ] **Real portfolio tracking**: buy/sell transactions, live MF NAV (AMFI) and stock prices, P&L and XIRR
+- [ ] **True net worth**: FD, PPF, EPF, NPS, cash, real estate, crypto, loans and credit cards, plus a net-worth-over-time chart
+- [ ] **Goals 2.0**: contribution history, "₹X/month needed", link goals to investments, streaks and reminders
+- [ ] **Calculators**: SIP, step-up SIP, lumpsum, FIRE, emergency fund
+- [ ] **Imports**: CAMS/KFintech CAS statement, Zerodha/Groww holdings CSV
+- [ ] **Insights**: emergency-fund cover, fund overlap, expense ratios, LTCG harvesting
+- [ ] Profile/settings, data export, account deletion, installable PWA
 
 ---
+
+*WealthWise shows simple arithmetic on the numbers you enter. It is not investment advice.*
 
 *Built with ❤️ by Vatsalya*
