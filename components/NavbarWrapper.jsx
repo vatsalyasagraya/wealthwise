@@ -23,8 +23,8 @@ export default function SidebarWrapper() {
     return () => subscription.unsubscribe()
   }, [])
 
-  // Don't show sidebar on the login page
-  if (pathname === '/login') return null
+  // No sidebar on the sign-in and password-reset screens
+  if (pathname === '/login' || pathname === '/reset-password') return null
 
   return <Sidebar user={user} />
 }

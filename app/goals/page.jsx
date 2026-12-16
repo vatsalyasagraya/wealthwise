@@ -1,8 +1,11 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { supabase } from '@/lib/supabase'
+import { useState } from 'react'
 import { useUser } from '@/lib/useUser'
+import { useGoals } from '@/lib/data'
+import { formatINR, parseAmount } from '@/lib/format'
+import { useToast } from '@/components/Toast'
+import { useConfirm } from '@/components/ConfirmDialog'
 import Skeleton, { SkeletonCard } from '@/components/Skeleton'
 import {
   PlusIcon, TrashIcon, TargetIcon, CalendarIcon, CheckIcon,
@@ -22,14 +25,16 @@ const CATEGORIES = [
   { id: 'gift', label: 'Other', Icon: GiftIcon },
 ]
 
-const getCategoryIcon = (emoji) => {
-  // Map old emojis to new categories, fallback to TargetIcon
+const getCategoryIcon = (value) => {
+  // New goals store a category id ('travel'); older goals stored an emoji.
+  const category = CATEGORIES.find((c) => c.id === value)
+  if (category) return category.Icon
   const map = {
     '✈️': PlaneIcon, '💻': LaptopIcon, '📱': LaptopIcon, '🏠': HouseIcon,
     '🚗': CarIcon, '📚': BookIcon, '🆘': ShieldIcon, '💪': TargetIcon,
     '💍': GiftIcon, '🎯': TargetIcon,
   }
-  return map[emoji] || TargetIcon
+  return map[value] || TargetIcon
 }
 
 const getDaysRemaining = (deadline) => {
@@ -56,8 +61,9 @@ const DeadlineBadge = ({ deadline }) => {
 
 export default function GoalsPage() {
   const { user, loading: authLoading } = useUser()
-  const [goals, setGoals] = useState([])
-  const [loading, setLoading] = useState(true)
+  const { goals, loading, error, add, update, remove } = useGoals(user?.id)
+  const { toast } = useToast()
+  const confirm = useConfirm()
   const [showForm, setShowForm] = useState(false)
 
   const [name, setName] = useState('')
@@ -72,47 +78,49 @@ export default function GoalsPage() {
   const [withdrawingFrom, setWithdrawingFrom] = useState(null)
   const [withdrawAmount, setWithdrawAmount] = useState('')
 
-  useEffect(() => { if (user) fetchGoals() }, [user])
-
-  const fetchGoals = async () => {
-    setLoading(true)
-    const { data } = await supabase.from('goals').select('*')
-      .eq('user_id', user.id).order('created_at', { ascending: false })
-    setGoals(data || [])
-    setLoading(false)
-  }
+  const notify = (error, success) => toast(error ? `Something went wrong: ${error}` : success, error ? 'error' : 'success')
 
   const handleCreate = async () => {
-    if (!name || !targetAmount) { setMessage('Please fill in all fields.'); return }
+    const target = parseAmount(targetAmount)
+    if (!name.trim()) { setMessage('Please give your goal a name.'); return }
+    if (target === null) { setMessage('Please enter a target greater than zero.'); return }
     setSaving(true)
-    // Store category ID in the emoji column for backward compatibility
-    const { error } = await supabase.from('goals').insert({
-      user_id: user.id, name, target_amount: parseFloat(targetAmount),
-      saved_amount: 0, emoji: category, deadline: deadline || null,
+    // The category id is stored in the legacy `emoji` column.
+    const { error } = await add({
+      name: name.trim(), target_amount: target, saved_amount: 0, emoji: category, deadline: deadline || null,
     })
-    if (error) setMessage(error.message)
-    else { setName(''); setTargetAmount(''); setCategory('target'); setDeadline(''); setShowForm(false); fetchGoals() }
     setSaving(false)
+    if (error) { setMessage(error); return }
+    setName(''); setTargetAmount(''); setCategory('target'); setDeadline(''); setMessage(''); setShowForm(false)
+    toast(`Goal "${name.trim()}" created`)
   }
 
   const handleAddMoney = async (goal) => {
-    const val = parseFloat(addAmount)
-    if (!val || val <= 0) return
-    await supabase.from('goals').update({ saved_amount: goal.saved_amount + val }).eq('id', goal.id)
-    setAddingTo(null); setAddAmount(''); fetchGoals()
+    const val = parseAmount(addAmount)
+    if (val === null) { toast('Enter an amount greater than zero.', 'error'); return }
+    const { error } = await update(goal.id, { saved_amount: Number(goal.saved_amount) + val })
+    if (!error) { setAddingTo(null); setAddAmount('') }
+    notify(error, `Added ${formatINR(val)} to ${goal.name}`)
   }
 
   const handleWithdraw = async (goal) => {
-    const val = parseFloat(withdrawAmount)
-    if (!val || val <= 0) return
-    const newSaved = Math.max(0, goal.saved_amount - val)
-    await supabase.from('goals').update({ saved_amount: newSaved }).eq('id', goal.id)
-    setWithdrawingFrom(null); setWithdrawAmount(''); fetchGoals()
+    const val = parseAmount(withdrawAmount)
+    if (val === null) { toast('Enter an amount greater than zero.', 'error'); return }
+    if (val > Number(goal.saved_amount)) { toast(`You can withdraw at most ${formatINR(goal.saved_amount)}.`, 'error'); return }
+    const { error } = await update(goal.id, { saved_amount: Number(goal.saved_amount) - val })
+    if (!error) { setWithdrawingFrom(null); setWithdrawAmount('') }
+    notify(error, `Withdrew ${formatINR(val)} from ${goal.name}`)
   }
 
-  const handleDelete = async (id) => {
-    await supabase.from('goals').delete().eq('id', id)
-    fetchGoals()
+  const handleDelete = async (goal) => {
+    const ok = await confirm({
+      title: `Delete "${goal.name}"?`,
+      message: `You've saved ${formatINR(goal.saved_amount)} toward this goal. Deleting it can't be undone.`,
+      confirmLabel: 'Delete goal',
+    })
+    if (!ok) return
+    const { error } = await remove(goal.id)
+    notify(error, `Deleted ${goal.name}`)
   }
 
   if (authLoading) return (
@@ -188,6 +196,12 @@ export default function GoalsPage() {
         </div>
       )}
 
+      {error && (
+        <p className="text-sm text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900/50 rounded-lg px-3 py-2">
+          Couldn't load your goals: {error}
+        </p>
+      )}
+
       {/* Goals list */}
       {loading ? (
         <div className="space-y-4"><SkeletonCard /><SkeletonCard /></div>
@@ -222,11 +236,11 @@ export default function GoalsPage() {
                         <DeadlineBadge deadline={goal.deadline} />
                       </div>
                       <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
-                        {done ? 'Goal reached' : `\u20B9${remaining.toLocaleString('en-IN')} remaining`}
+                        {done ? 'Goal reached' : `${formatINR(remaining)} remaining`}
                       </p>
                     </div>
                   </div>
-                  <button onClick={() => handleDelete(goal.id)}
+                  <button onClick={() => handleDelete(goal)} aria-label={`Delete ${goal.name}`}
                     className="p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-slate-300 dark:text-slate-600 hover:text-red-500 dark:hover:text-red-400 transition-all">
                     <TrashIcon className="w-4 h-4" />
                   </button>
@@ -251,8 +265,8 @@ export default function GoalsPage() {
                         style={{ width: `${pct}%` }} />
                     </div>
                     <div className="flex justify-between text-xs text-slate-400 dark:text-slate-500">
-                      <span>{'\u20B9'}{goal.saved_amount.toLocaleString('en-IN')} saved</span>
-                      <span>{'\u20B9'}{goal.target_amount.toLocaleString('en-IN')} target</span>
+                      <span>{formatINR(goal.saved_amount)} saved</span>
+                      <span>{formatINR(goal.target_amount)} target</span>
                     </div>
                   </div>
                 </div>

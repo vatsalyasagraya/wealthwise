@@ -1,29 +1,21 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { supabase } from '@/lib/supabase'
+import { useState } from 'react'
 import { useUser } from '@/lib/useUser'
+import { useInvestments } from '@/lib/data'
+import { INVESTMENT_TYPES, TYPE_BADGE, colorFor } from '@/lib/constants'
+import { formatINR, parseAmount, sumBy, totalsByType } from '@/lib/format'
+import { useToast } from '@/components/Toast'
+import { useConfirm } from '@/components/ConfirmDialog'
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts'
 import Skeleton, { SkeletonRow } from '@/components/Skeleton'
 import { PlusIcon, PencilIcon, TrashIcon, TrendingUpIcon } from '@/components/Icons'
 
-const INVESTMENT_TYPES = ['Stocks', 'Mutual Funds', 'ETF', 'Gold']
-
-const TYPE_BADGE = {
-  Stocks:        'bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-400',
-  'Mutual Funds':'bg-purple-50 dark:bg-purple-500/10 text-purple-700 dark:text-purple-400',
-  ETF:           'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
-  Gold:          'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400',
-}
-
-const TYPE_CHART_COLORS = {
-  Stocks: '#6366f1', 'Mutual Funds': '#a855f7', ETF: '#22c55e', Gold: '#eab308',
-}
-
 export default function PortfolioPage() {
   const { user, loading: authLoading } = useUser()
-  const [investments, setInvestments] = useState([])
-  const [loading, setLoading] = useState(true)
+  const { investments, loading, error, add, update, remove } = useInvestments(user?.id)
+  const { toast } = useToast()
+  const confirm = useConfirm()
   const [showForm, setShowForm] = useState(false)
 
   const [name, setName] = useState('')
@@ -35,43 +27,39 @@ export default function PortfolioPage() {
   const [editingId, setEditingId] = useState(null)
   const [editAmount, setEditAmount] = useState('')
 
-  useEffect(() => { if (user) fetchInvestments(user.id) }, [user])
-
-  const fetchInvestments = async (uid) => {
-    setLoading(true)
-    const { data } = await supabase.from('investments').select('*')
-      .eq('user_id', uid).order('created_at', { ascending: false })
-    setInvestments(data || [])
-    setLoading(false)
-  }
-
   const handleAdd = async () => {
-    if (!name || !amount) { setMessage('Please fill in all fields.'); return }
+    const value = parseAmount(amount)
+    if (!name.trim()) { setMessage('Please enter a name.'); return }
+    if (value === null) { setMessage('Please enter a value greater than zero.'); return }
     setSaving(true)
-    const { error } = await supabase.from('investments').insert({
-      user_id: user.id, name, type, amount: parseFloat(amount),
-    })
-    if (error) setMessage(error.message)
-    else { setName(''); setAmount(''); setType('Stocks'); setShowForm(false); fetchInvestments(user.id) }
+    const { error } = await add({ name: name.trim(), type, amount: value })
     setSaving(false)
+    if (error) { setMessage(error); return }
+    setName(''); setAmount(''); setType('Stocks'); setMessage(''); setShowForm(false)
+    toast(`Added ${name.trim()}`)
   }
 
-  const handleDelete = async (id) => {
-    await supabase.from('investments').delete().eq('id', id)
-    fetchInvestments(user.id)
+  const handleDelete = async (inv) => {
+    const ok = await confirm({
+      title: `Delete ${inv.name}?`,
+      message: `This removes the holding worth ${formatINR(inv.amount)} from your portfolio. It can't be undone.`,
+      confirmLabel: 'Delete',
+    })
+    if (!ok) return
+    const { error } = await remove(inv.id)
+    toast(error ? `Couldn't delete: ${error}` : `Deleted ${inv.name}`, error ? 'error' : 'success')
   }
 
-  const handleUpdateAmount = async (id) => {
-    const val = parseFloat(editAmount)
-    if (!val || val <= 0) { setEditingId(null); return }
-    await supabase.from('investments').update({ amount: val }).eq('id', id)
+  const handleUpdateAmount = async (inv) => {
+    const value = parseAmount(editAmount)
     setEditingId(null)
-    fetchInvestments(user.id)
+    if (value === null || value === Number(inv.amount)) return
+    const { error } = await update(inv.id, { amount: value })
+    toast(error ? `Couldn't update: ${error}` : `Updated ${inv.name}`, error ? 'error' : 'success')
   }
 
-  const total = investments.reduce((s, i) => s + i.amount, 0)
-  const byType = investments.reduce((a, i) => ({ ...a, [i.type]: (a[i.type] || 0) + i.amount }), {})
-  const chartData = Object.entries(byType).map(([name, value]) => ({ name, value }))
+  const total = sumBy(investments, 'amount')
+  const chartData = Object.entries(totalsByType(investments)).map(([name, value]) => ({ name, value }))
 
   if (authLoading) return (
     <div className="max-w-4xl mx-auto px-6 py-8 space-y-4">
@@ -131,8 +119,9 @@ export default function PortfolioPage() {
       {/* Total card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-lg p-6">
         <p className="text-sm font-medium text-slate-400 dark:text-slate-500">Total Portfolio Value</p>
-        <h2 className="text-3xl font-bold text-slate-900 dark:text-white mt-1 tracking-tight">{'\u20B9'}{total.toLocaleString('en-IN')}</h2>
+        <h2 className="text-3xl font-bold text-slate-900 dark:text-white mt-1 tracking-tight">{formatINR(total)}</h2>
         <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">{investments.length} investments</p>
+        {error && <p className="text-xs text-red-500 mt-2">Couldn't load investments: {error}</p>}
       </div>
 
       {/* Pie chart */}
@@ -143,15 +132,15 @@ export default function PortfolioPage() {
             <PieChart>
               <Pie data={chartData} cx="50%" cy="50%" innerRadius={65} outerRadius={105} stroke="none"
                 paddingAngle={3} dataKey="value">
-                {chartData.map((e) => <Cell key={e.name} fill={TYPE_CHART_COLORS[e.name] || '#94a3b8'} />)}
+                {chartData.map((e) => <Cell key={e.name} fill={colorFor(e.name)} />)}
               </Pie>
-              <Tooltip formatter={(v) => [`\u20B9${v.toLocaleString('en-IN')}`, '']} contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155', color: '#f8fafc' }} />
+              <Tooltip formatter={(v) => [formatINR(v), '']} contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155', color: '#f8fafc' }} />
             </PieChart>
           </ResponsiveContainer>
           <div className="flex flex-wrap justify-center gap-x-5 gap-y-2 mt-4">
             {chartData.map((e) => (
               <div key={e.name} className="flex items-center gap-1.5">
-                <div className="w-2 h-2 rounded-full" style={{ background: TYPE_CHART_COLORS[e.name] || '#94a3b8' }} />
+                <div className="w-2 h-2 rounded-full" style={{ background: colorFor(e.name) }} />
                 <span className="text-xs text-slate-500 dark:text-slate-400">{e.name}</span>
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">{((e.value / total) * 100).toFixed(1)}%</span>
               </div>
@@ -206,8 +195,8 @@ export default function PortfolioPage() {
                          type="number"
                          value={editAmount}
                          onChange={(e) => setEditAmount(e.target.value)}
-                         onBlur={() => handleUpdateAmount(inv.id)}
-                         onKeyDown={(e) => e.key === 'Enter' && handleUpdateAmount(inv.id)}
+                         onBlur={() => handleUpdateAmount(inv)}
+                         onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') setEditingId(null) }}
                          autoFocus
                          className="w-28 border border-indigo-300 dark:border-indigo-600 rounded px-2.5 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 bg-white dark:bg-slate-800 dark:text-white"
                       />
@@ -217,10 +206,11 @@ export default function PortfolioPage() {
                         onClick={() => { setEditingId(inv.id); setEditAmount(inv.amount) }}
                         title="Click to edit"
                       >
-                        {'\u20B9'}{inv.amount.toLocaleString('en-IN')}
+                        {formatINR(inv.amount)}
                       </span>
                     )}
                     <button
+                      aria-label={`Edit value of ${inv.name}`}
                       onClick={() => { setEditingId(inv.id); setEditAmount(inv.amount) }}
                       className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all lg:opacity-0 lg:group-hover:opacity-100"
                       title="Edit value"
@@ -228,7 +218,8 @@ export default function PortfolioPage() {
                       <PencilIcon className="w-3.5 h-3.5" />
                     </button>
                     <button
-                      onClick={() => handleDelete(inv.id)}
+                      aria-label={`Delete ${inv.name}`}
+                      onClick={() => handleDelete(inv)}
                       className="p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-all lg:opacity-0 lg:group-hover:opacity-100"
                       title="Delete"
                     >

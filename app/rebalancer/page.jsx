@@ -1,76 +1,53 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { supabase } from '@/lib/supabase'
 import { useUser } from '@/lib/useUser'
+import { useInvestments, useUserSettings } from '@/lib/data'
+import { INVESTMENT_TYPES, colorFor } from '@/lib/constants'
+import { formatINR } from '@/lib/format'
+import { adjustTargets, computeRebalance } from '@/lib/rebalance'
+import { useToast } from '@/components/Toast'
 import { Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer } from 'recharts'
-import Skeleton, { SkeletonCard } from '@/components/Skeleton'
+import { SkeletonCard } from '@/components/Skeleton'
 import { ScaleIcon, ArrowUpIcon, ArrowDownIcon } from '@/components/Icons'
-
-const INVESTMENT_TYPES = ['Stocks', 'Mutual Funds', 'ETF', 'Gold']
-const TYPE_COLORS = { Stocks: '#6366f1', 'Mutual Funds': '#a855f7', ETF: '#22c55e', Gold: '#eab308' }
 
 export default function RebalancerPage() {
   const { user, loading: authLoading } = useUser()
-  const [investments, setInvestments] = useState([])
-  const [loading, setLoading] = useState(true)
+  const { investments, loading } = useInvestments(user?.id)
+  const { settings, loading: settingsLoading, save } = useUserSettings(user?.id)
+  const { toast } = useToast()
 
-  const [targets, setTargets] = useState(
-    INVESTMENT_TYPES.reduce((a, t) => ({ ...a, [t]: 25 }), {})
-  )
+  const [targets, setTargets] = useState(settings.rebalance_targets)
+  const [threshold, setThreshold] = useState(settings.rebalance_threshold_pct)
+  const [mode, setMode] = useState('full')
+  const [newMoney, setNewMoney] = useState('')
+  const [savingTargets, setSavingTargets] = useState(false)
 
-  useEffect(() => { if (user) fetchInvestments() }, [user])
+  // Once saved settings arrive, show them.
+  useEffect(() => {
+    if (settingsLoading) return
+    setTargets(settings.rebalance_targets)
+    setThreshold(settings.rebalance_threshold_pct)
+  }, [settingsLoading, settings.rebalance_targets, settings.rebalance_threshold_pct])
 
-  const fetchInvestments = async () => {
-    setLoading(true)
-    const { data } = await supabase.from('investments').select('*').eq('user_id', user.id)
-    setInvestments(data || [])
-    setLoading(false)
+  const dirty =
+    JSON.stringify(targets) !== JSON.stringify(settings.rebalance_targets) ||
+    Number(threshold) !== Number(settings.rebalance_threshold_pct)
+
+  const handleSave = async () => {
+    setSavingTargets(true)
+    const { error } = await save({ rebalance_targets: targets, rebalance_threshold_pct: Number(threshold) })
+    setSavingTargets(false)
+    toast(error ? `Couldn't save targets: ${error}` : 'Targets saved', error ? 'error' : 'success')
   }
 
-  const total = investments.reduce((s, i) => s + i.amount, 0)
-  const actual = INVESTMENT_TYPES.reduce((a, t) => ({
-    ...a,
-    [t]: total > 0 ? (investments.filter(i => i.type === t).reduce((s, i) => s + i.amount, 0) / total) * 100 : 0,
-  }), {})
-
-  const handleTargetChange = (changedType, rawValue) => {
-    const newVal = Math.min(100, Math.max(0, parseInt(rawValue) || 0))
-    const remaining = 100 - newVal
-    const others = INVESTMENT_TYPES.filter((t) => t !== changedType)
-    const othersTotal = others.reduce((s, t) => s + targets[t], 0)
-
-    const newTargets = { ...targets, [changedType]: newVal }
-    let assigned = 0
-
-    others.forEach((t, i) => {
-      if (i === others.length - 1) {
-        newTargets[t] = Math.max(0, remaining - assigned)
-      } else if (othersTotal === 0) {
-        const share = i < remaining % others.length
-          ? Math.floor(remaining / others.length) + 1
-          : Math.floor(remaining / others.length)
-        newTargets[t] = share
-        assigned += share
-      } else {
-        const share = Math.floor((targets[t] / othersTotal) * remaining)
-        newTargets[t] = share
-        assigned += share
-      }
-    })
-
-    setTargets(newTargets)
-  }
-
-  const suggestions = INVESTMENT_TYPES.map((t) => {
-    const actualAmt = investments.filter(i => i.type === t).reduce((s, i) => s + i.amount, 0)
-    const targetAmt = (targets[t] / 100) * total
-    const diff = targetAmt - actualAmt
-    return { type: t, actual: actualAmt, target: targetAmt, diff, action: diff > 100 ? 'BUY' : diff < -100 ? 'SELL' : 'HOLD' }
+  const suggestions = computeRebalance({
+    investments, targets, thresholdPct: Number(threshold) || 0, newMoney: Number(newMoney) || 0, mode,
   })
+  const actual = Object.fromEntries(suggestions.map((s) => [s.type, s.actualPct]))
 
-  const radarData = INVESTMENT_TYPES.map((t) => ({
-    type: t, target: targets[t], actual: parseFloat(actual[t].toFixed(1)),
+  const radarData = suggestions.map((s) => ({
+    type: s.type, target: s.targetPct, actual: parseFloat(s.actualPct.toFixed(1)),
   }))
 
   if (authLoading) return (
@@ -98,23 +75,66 @@ export default function RebalancerPage() {
       ) : (
         <div className="grid lg:grid-cols-2 gap-6">
 
+          {/* ── Strategy controls ── */}
+          <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-lg p-6 grid sm:grid-cols-3 gap-5">
+            <div>
+              <p className="text-sm font-semibold text-slate-900 dark:text-white mb-2">Strategy</p>
+              <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-1 text-xs font-medium">
+                {[['full', 'Buy & sell'], ['newMoneyOnly', 'New money only']].map(([id, label]) => (
+                  <button key={id} onClick={() => setMode(id)} aria-pressed={mode === id}
+                    className={`px-3 py-1.5 rounded-md transition-colors ${mode === id ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500 dark:text-slate-400'}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-slate-400 dark:text-slate-500 mt-2">
+                {mode === 'full' ? 'Sell overweight assets and buy underweight ones.' : 'Never sell — just direct fresh money to underweight assets (no tax hit).'}
+              </p>
+            </div>
+            <div>
+              <label htmlFor="new-money" className="text-sm font-semibold text-slate-900 dark:text-white block mb-2">
+                Money to invest ({'\u20B9'})
+              </label>
+              <input id="new-money" type="number" min="0" placeholder="e.g. 10000" value={newMoney}
+                onChange={(e) => setNewMoney(e.target.value)}
+                className="w-full border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <p className="text-xs text-slate-400 dark:text-slate-500 mt-2">Optional: this month's SIP or a bonus.</p>
+            </div>
+            <div>
+              <label htmlFor="threshold" className="text-sm font-semibold text-slate-900 dark:text-white block mb-2">
+                Drift tolerance: {threshold}%
+              </label>
+              <input id="threshold" type="range" min="0" max="20" step="1" value={threshold}
+                onChange={(e) => setThreshold(Number(e.target.value))}
+                disabled={mode === 'newMoneyOnly'}
+                className="w-full h-1.5 cursor-pointer disabled:opacity-40" />
+              <p className="text-xs text-slate-400 dark:text-slate-500 mt-2">Ignore assets within this many points of target, to avoid tiny trades.</p>
+            </div>
+          </div>
+
           {/* ── Target Allocation Sliders ── */}
           <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-lg p-6">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-1">Target Allocation</h3>
-            <p className="text-xs text-slate-400 dark:text-slate-500 mb-5">Adjust sliders — total always equals 100%</p>
+            <div className="flex justify-between items-start gap-3 mb-5">
+              <p className="text-xs text-slate-400 dark:text-slate-500">Adjust sliders — total always equals 100%</p>
+              <button onClick={handleSave} disabled={!dirty || savingTargets}
+                className="flex-shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg bg-indigo-600 dark:bg-indigo-500 text-white hover:bg-indigo-700 dark:hover:bg-indigo-600 transition-all disabled:opacity-40 disabled:cursor-not-allowed">
+                {savingTargets ? 'Saving...' : dirty ? 'Save targets' : 'Saved'}
+              </button>
+            </div>
 
             <div className="space-y-5">
               {INVESTMENT_TYPES.map((type) => (
                 <div key={type}>
                   <div className="flex justify-between items-center mb-1.5">
                     <div className="flex items-center gap-2">
-                      <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ background: TYPE_COLORS[type] }} />
+                      <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ background: colorFor(type) }} />
                       <label className="text-sm font-medium text-slate-700 dark:text-slate-300">{type}</label>
                     </div>
                     <span className="text-sm font-bold text-slate-900 dark:text-white">{targets[type]}%</span>
                   </div>
                   <input type="range" min="0" max="100" value={targets[type]}
-                    onChange={(e) => handleTargetChange(type, e.target.value)}
+                    onChange={(e) => setTargets((t) => adjustTargets(t, type, e.target.value))}
                     className="w-full h-1.5 cursor-pointer"
                   />
                   <div className="flex justify-between text-xs text-slate-400 dark:text-slate-500 mt-1">
@@ -170,24 +190,24 @@ export default function RebalancerPage() {
                 <div key={s.type} className="grid grid-cols-2 sm:grid-cols-6 gap-2 sm:gap-4 items-center px-6 py-3.5 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
                   {/* Type */}
                   <div className="sm:col-span-1 flex items-center gap-2">
-                    <div className="w-2 h-2 rounded-full" style={{ background: TYPE_COLORS[s.type] }} />
+                    <div className="w-2 h-2 rounded-full" style={{ background: colorFor(s.type) }} />
                     <span className="text-sm font-medium text-slate-800 dark:text-slate-200">{s.type}</span>
                   </div>
 
                   {/* Current */}
                   <div className="sm:col-span-1 text-right">
-                    <span className="text-sm text-slate-600 dark:text-slate-400">{'\u20B9'}{s.actual.toLocaleString('en-IN')}</span>
+                    <span className="text-sm text-slate-600 dark:text-slate-400">{formatINR(s.actual)}</span>
                   </div>
 
                   {/* Target */}
                   <div className="sm:col-span-1 text-right">
-                    <span className="text-sm text-slate-600 dark:text-slate-400">{'\u20B9'}{Math.round(s.target).toLocaleString('en-IN')}</span>
+                    <span className="text-sm text-slate-600 dark:text-slate-400">{formatINR(s.target)}</span>
                   </div>
 
                   {/* Diff */}
                   <div className="sm:col-span-1 text-right">
-                    <span className={`text-sm font-medium ${s.diff > 0 ? 'text-emerald-600 dark:text-emerald-400' : s.diff < 0 ? 'text-red-500 dark:text-red-400' : 'text-slate-400 dark:text-slate-500'}`}>
-                      {s.diff > 0 ? '+' : ''}{'\u20B9'}{Math.round(Math.abs(s.diff)).toLocaleString('en-IN')}
+                    <span className={`text-sm font-medium ${s.gap > 0 ? 'text-emerald-600 dark:text-emerald-400' : s.gap < 0 ? 'text-red-500 dark:text-red-400' : 'text-slate-400 dark:text-slate-500'}`}>
+                      {s.gap > 0 ? '+' : s.gap < 0 ? '-' : ''}{formatINR(Math.abs(s.gap))}
                     </span>
                   </div>
 
@@ -213,13 +233,17 @@ export default function RebalancerPage() {
                   {/* Amount */}
                   <div className="sm:col-span-1 text-right">
                     <span className={`text-sm font-semibold ${s.action === 'BUY' ? 'text-emerald-700 dark:text-emerald-500' : s.action === 'SELL' ? 'text-red-600 dark:text-red-500' : 'text-slate-400 dark:text-slate-500'}`}>
-                      {s.action === 'HOLD' ? '—' : `\u20B9${Math.round(Math.abs(s.diff)).toLocaleString('en-IN')}`}
+                      {s.action === 'HOLD' ? '—' : formatINR(s.amount)}
                     </span>
                   </div>
                 </div>
               ))}
             </div>
           </div>
+          <p className="lg:col-span-2 text-xs text-slate-400 dark:text-slate-500 leading-relaxed">
+            These suggestions are simple arithmetic on the values you entered, not investment advice.
+            Selling can trigger capital gains tax (STCG/LTCG) and exit loads — check before you act.
+          </p>
         </div>
       )}
     </div>
